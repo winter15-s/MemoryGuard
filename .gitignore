@@ -1,0 +1,27 @@
+# 构建产物与嵌入资源
+/dist/
+*.exe
+*.dll
+*.syso
+
+# IDE 与编辑器配置
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# 环境变量与本地密钥文件（严禁提交）
+.env
+.env.*
+*.pem
+*.key
+config.local.json
+
+# 操作系统与测试临时文件
+Thumbs.db
+Desktop.ini
+*.log
+*.test
+*.out
+coverage.*
