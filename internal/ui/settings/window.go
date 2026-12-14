@@ -28,9 +28,11 @@ var (
 	procSetWindowTextW      = modUser32.NewProc("SetWindowTextW")
 	procGetSystemMetrics    = modUser32.NewProc("GetSystemMetrics")
 	procLoadCursorW         = modUser32.NewProc("LoadCursorW")
-	procMessageBoxW         = modUser32.NewProc("MessageBoxW")
-	procGetDpiForWindow     = modUser32.NewProc("GetDpiForWindow")
-	procCreateFontW         = modGdi32.NewProc("CreateFontW")
+	procMessageBoxW          = modUser32.NewProc("MessageBoxW")
+	procGetDpiForWindow      = modUser32.NewProc("GetDpiForWindow")
+	procAdjustWindowRectEx   = modUser32.NewProc("AdjustWindowRectEx")
+	procSetWindowPos         = modUser32.NewProc("SetWindowPos")
+	procCreateFontW          = modGdi32.NewProc("CreateFontW")
 	procDeleteObject        = modGdi32.NewProc("DeleteObject")
 	procCreateSolidBrush    = modGdi32.NewProc("CreateSolidBrush")
 	procSetBkMode           = modGdi32.NewProc("SetBkMode")
@@ -105,6 +107,10 @@ const (
 	idBtnSave         = 2012
 	idBtnCancel       = 2013
 )
+
+type rect32 struct {
+	Left, Top, Right, Bottom int32
+}
 
 type wndClassExW struct {
 	CbSize        uint32
@@ -185,19 +191,14 @@ func Open(cfg config.Config, cb Callbacks) error {
 	titlePtr, _ := syscall.UTF16PtrFromString("MemoryGuard 偏好设置")
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 
-	// 先估算屏幕尺寸居中创建
-	sw, _, _ := procGetSystemMetrics.Call(smCxScreen)
-	sh, _, _ := procGetSystemMetrics.Call(smCyScreen)
-	w, h := int32(500), int32(580)
-	x := (int32(sw) - w) / 2
-	y := (int32(sh) - h) / 2
-
+	// 先按默认尺寸创建，拿到真实窗口 DPI 后再用 AdjustWindowRectEx 精确适配客户区并居中
+	const style = wsOverlapped | wsCaption | wsSysMenu
 	hwnd, _, err := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
-		wsOverlapped|wsCaption|wsSysMenu,
-		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
+		style,
+		0, 0, 600, 600,
 		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
@@ -209,7 +210,7 @@ func Open(cfg config.Config, cb Callbacks) error {
 	}
 	d.hwnd = hwnd
 
-	// 根据实际窗口 DPI 调整尺寸并构建控件
+	// 根据实际窗口 DPI 精确计算客户区 564x544 dp 对应的外框尺寸并居中
 	dpi := float32(96)
 	if procGetDpiForWindow.Find() == nil {
 		if v, _, _ := procGetDpiForWindow.Call(hwnd); v >= 96 && v <= 480 {
@@ -217,6 +218,19 @@ func Open(cfg config.Config, cb Callbacks) error {
 		}
 	}
 	scale := dpi / 96.0
+	clientW := int32(564 * scale)
+	clientH := int32(546 * scale)
+	rc := rect32{Left: 0, Top: 0, Right: clientW, Bottom: clientH}
+	_, _, _ = procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), style, 0, 0)
+	winW := rc.Right - rc.Left
+	winH := rc.Bottom - rc.Top
+
+	sw, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	sh, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	x := (int32(sw) - winW) / 2
+	y := (int32(sh) - winH) / 2
+	_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(winW), uintptr(winH), 0x0004) // SWP_NOZORDER
+
 	d.buildControls(hInst, scale)
 	d.populate(cfg)
 
@@ -281,40 +295,40 @@ func (d *Dialog) buildControls(hInst uintptr, scale float32) {
 		return ch
 	}
 
-	// 区块一：阶梯阈值与防打扰
-	addCtrl(0, "BUTTON", " 阶梯释放与弹窗阈值 ", bsGroupBox, 16, 12, 452, 168, 0, true)
+	// 区块一：阶梯阈值与防打扰（宽 532 dp，左 16 dp，右留 16 dp）
+	addCtrl(0, "BUTTON", " 阶梯释放与弹窗阈值 ", bsGroupBox, 16, 12, 532, 170, 0, true)
 
-	addCtrl(0, "STATIC", "静默自动释放阈值（已用 %）：", 0, 30, 42, 210, 22, 0, false)
-	d.ctlAutoClean = addCtrl(wsExClientEdge, "EDIT", "", esNumber|wsTabStop, 245, 39, 58, 24, idEditAutoClean, false)
-	addCtrl(0, "STATIC", "%（推荐 80%，仅无损释放）", 0, 310, 42, 150, 22, 0, false)
+	addCtrl(0, "STATIC", "静默自动释放阈值（已用 %）：", 0, 30, 42, 214, 22, 0, false)
+	d.ctlAutoClean = addCtrl(wsExClientEdge, "EDIT", "", esNumber|wsTabStop, 248, 39, 58, 24, idEditAutoClean, false)
+	addCtrl(0, "STATIC", "%（推荐 80%，仅无损释放）", 0, 314, 42, 222, 22, 0, false)
 
-	addCtrl(0, "STATIC", "触发弹窗的可用余量下限（%）：", 0, 30, 74, 210, 22, 0, false)
-	d.ctlAlertFree = addCtrl(wsExClientEdge, "EDIT", "", esNumber|wsTabStop, 245, 71, 58, 24, idEditAlertFree, false)
-	addCtrl(0, "STATIC", "%（推荐 15%，即占用 ≥ 85%）", 0, 310, 74, 155, 22, 0, false)
+	addCtrl(0, "STATIC", "触发弹窗的可用余量下限（%）：", 0, 30, 74, 214, 22, 0, false)
+	d.ctlAlertFree = addCtrl(wsExClientEdge, "EDIT", "", esNumber|wsTabStop, 248, 71, 58, 24, idEditAlertFree, false)
+	addCtrl(0, "STATIC", "%（推荐 15%，即占用 ≥ 85%）", 0, 314, 74, 222, 22, 0, false)
 
-	addCtrl(0, "STATIC", "关闭弹窗后的冷却时间（分钟）：", 0, 30, 106, 210, 22, 0, false)
-	d.ctlCooldownMin = addCtrl(wsExClientEdge, "EDIT", "", esNumber|wsTabStop, 245, 103, 58, 24, idEditCooldownMin, false)
-	addCtrl(0, "STATIC", "分钟内不重复打扰", 0, 310, 106, 140, 22, 0, false)
+	addCtrl(0, "STATIC", "关闭弹窗后的冷却时间（分钟）：", 0, 30, 106, 214, 22, 0, false)
+	d.ctlCooldownMin = addCtrl(wsExClientEdge, "EDIT", "", esNumber|wsTabStop, 248, 103, 58, 24, idEditCooldownMin, false)
+	addCtrl(0, "STATIC", "分钟内不重复打扰", 0, 314, 106, 200, 22, 0, false)
 
-	d.ctlFullscreen = addCtrl(0, "BUTTON", "全屏游戏或演示模式时暂缓弹出警告窗", bsAutoCheckBox|wsTabStop, 30, 136, 260, 24, idChkFullscreen, false)
-	d.ctlAutostart = addCtrl(0, "BUTTON", "开机自动启动", bsAutoCheckBox|wsTabStop, 310, 136, 140, 24, idChkAutostart, false)
+	d.ctlFullscreen = addCtrl(0, "BUTTON", "全屏游戏或演示模式时暂缓弹出警告窗", bsAutoCheckBox|wsTabStop, 30, 138, 276, 24, idChkFullscreen, false)
+	d.ctlAutostart = addCtrl(0, "BUTTON", "开机自动启动", bsAutoCheckBox|wsTabStop, 326, 138, 180, 24, idChkAutostart, false)
 
 	// 区块二：深度清理模式（管理员权限）
-	addCtrl(0, "BUTTON", " 深度清理模式（系统备用缓存） ", bsGroupBox, 16, 190, 452, 92, 0, true)
-	d.ctlDeepStatus = addCtrl(0, "STATIC", "", 0, 30, 216, 424, 22, 0, false)
-	d.ctlBtnToggleDeep = addCtrl(0, "BUTTON", "", bsPushButton|wsTabStop, 30, 244, 260, 28, idBtnToggleDeep, false)
+	addCtrl(0, "BUTTON", " 深度清理模式（系统备用缓存） ", bsGroupBox, 16, 192, 532, 96, 0, true)
+	d.ctlDeepStatus = addCtrl(0, "STATIC", "", 0, 30, 218, 504, 22, 0, false)
+	d.ctlBtnToggleDeep = addCtrl(0, "BUTTON", "", bsPushButton|wsTabStop, 30, 246, 330, 30, idBtnToggleDeep, false)
 
 	// 区块三：进程白名单
-	addCtrl(0, "BUTTON", " 忽略白名单（不出现在提醒列表中） ", bsGroupBox, 16, 294, 452, 186, 0, true)
-	d.ctlListWL = addCtrl(wsExClientEdge, "LISTBOX", "", lbsNotify|wsVScroll|wsTabStop, 30, 320, 424, 108, idListWhitelist, false)
-	d.ctlEditWL = addCtrl(wsExClientEdge, "EDIT", "", esAutoHScroll|wsTabStop, 30, 438, 250, 26, idEditWhitelist, false)
-	addCtrl(0, "BUTTON", "添加", bsPushButton|wsTabStop, 290, 438, 72, 26, idBtnAddWL, false)
-	addCtrl(0, "BUTTON", "移除选中", bsPushButton|wsTabStop, 370, 438, 84, 26, idBtnDelWL, false)
+	addCtrl(0, "BUTTON", " 忽略白名单（不出现在提醒列表中） ", bsGroupBox, 16, 298, 532, 188, 0, true)
+	d.ctlListWL = addCtrl(wsExClientEdge, "LISTBOX", "", lbsNotify|wsVScroll|wsTabStop, 30, 324, 504, 108, idListWhitelist, false)
+	d.ctlEditWL = addCtrl(wsExClientEdge, "EDIT", "", esAutoHScroll|wsTabStop, 30, 442, 324, 26, idEditWhitelist, false)
+	addCtrl(0, "BUTTON", "添加", bsPushButton|wsTabStop, 364, 442, 76, 26, idBtnAddWL, false)
+	addCtrl(0, "BUTTON", "移除选中", bsPushButton|wsTabStop, 448, 442, 86, 26, idBtnDelWL, false)
 
-	// 底部按钮栏
-	addCtrl(0, "BUTTON", "恢复默认", bsPushButton|wsTabStop, 16, 496, 92, 32, idBtnReset, false)
-	addCtrl(0, "BUTTON", "保存", bsDefPushButton|wsTabStop, 286, 496, 86, 32, idBtnSave, true)
-	addCtrl(0, "BUTTON", "取消", bsPushButton|wsTabStop, 382, 496, 86, 32, idBtnCancel, false)
+	// 底部按钮栏（右边缘与 16+532=548 对齐）
+	addCtrl(0, "BUTTON", "恢复默认", bsPushButton|wsTabStop, 16, 500, 96, 32, idBtnReset, false)
+	addCtrl(0, "BUTTON", "保存", bsDefPushButton|wsTabStop, 362, 500, 88, 32, idBtnSave, true)
+	addCtrl(0, "BUTTON", "取消", bsPushButton|wsTabStop, 460, 500, 88, 32, idBtnCancel, false)
 }
 
 func (d *Dialog) populate(cfg config.Config) {
